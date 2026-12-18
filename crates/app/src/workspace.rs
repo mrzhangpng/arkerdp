@@ -2068,6 +2068,7 @@ impl RdpWorkspace {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let chip_id = format!("ins-grp-{}", target_gid.as_deref().unwrap_or("none"));
+        let label_toast = label.clone();
         div()
             .id(gpui::ElementId::Name(chip_id.into()))
             .h(theme::h_ctl_xs())
@@ -2100,6 +2101,7 @@ impl RdpWorkspace {
             .cursor_pointer()
             .hover(|s| s.bg(theme::wash()))
             .on_click(cx.listener(move |this, _, _, cx| {
+                let mut changed_name = None;
                 if let Some(prof) = this
                     .store
                     .profiles
@@ -2107,8 +2109,11 @@ impl RdpWorkspace {
                     .find(|x| x.id == profile_id)
                 {
                     prof.group_id = target_gid.clone();
+                    changed_name = Some(prof.name.clone());
+                }
+                if let Some(name) = changed_name {
                     let _ = this.store.save_connections();
-                    this.show_toast(format!("已将 {} 移至「{}」", prof.name, label), false, cx);
+                    this.show_toast(format!("已将 {name} 移至「{label_toast}」"), false, cx);
                     cx.notify();
                 }
             }))
