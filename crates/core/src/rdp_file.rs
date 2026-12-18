@@ -100,6 +100,15 @@ pub fn parse_rdp(bytes: &[u8], fallback_name: &str, new_id: impl Into<String>) -
 
 /// Generates standard `.rdp` text content for launching `mstsc.exe` or exporting a profile.
 pub fn export_rdp(profile: &ConnectionProfile, force_fullscreen: bool) -> String {
+    export_rdp_with_size(profile, force_fullscreen, None)
+}
+
+/// Generates `.rdp` text with an optional fallback `(width, height)` when `resolution` is `FitWindow`.
+pub fn export_rdp_with_size(
+    profile: &ConnectionProfile,
+    force_fullscreen: bool,
+    fit_fallback: Option<(u32, u32)>,
+) -> String {
     let mut lines = Vec::with_capacity(18);
     let screen_mode = if force_fullscreen || profile.display_mode == DisplayMode::Fullscreen {
         2
@@ -117,9 +126,13 @@ pub fn export_rdp(profile: &ConnectionProfile, force_fullscreen: bool) -> String
     if !profile.domain.trim().is_empty() {
         lines.push(format!("domain:s:{}", profile.domain.trim()));
     }
-    if let Some((w, h)) = profile.resolution.dimensions() {
-        lines.push(format!("desktopwidth:i:{w}"));
-        lines.push(format!("desktopheight:i:{h}"));
+    let dims = profile
+        .resolution
+        .dimensions()
+        .or(fit_fallback);
+    if let Some((w, h)) = dims {
+        lines.push(format!("desktopwidth:i:{}", w.max(800)));
+        lines.push(format!("desktopheight:i:{}", h.max(600)));
     }
     lines.push(format!("session bpp:i:{}", profile.color_depth));
     lines.push(format!("smart sizing:i:{}", i32::from(profile.smart_sizing)));

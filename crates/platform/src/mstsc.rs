@@ -1,5 +1,5 @@
 use crate::credential::sync_windows_credman;
-use rdp_core::{ConnectionProfile, export_rdp};
+use rdp_core::{ConnectionProfile, export_rdp_with_size};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -37,7 +37,8 @@ pub fn launch_external_mstsc(
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
     let rdp_path = rdp_dir.join(format!("{safe_id}.rdp"));
-    let content = export_rdp(profile, fullscreen);
+    // When resolution is FitWindow, give mstsc a comfortable 1600x960 default instead of Windows' tiny 800x600 fallback.
+    let content = export_rdp_with_size(profile, fullscreen, Some((1600, 960)));
     fs::write(&rdp_path, content)?;
 
     Command::new("mstsc.exe").arg(&rdp_path).spawn()?;

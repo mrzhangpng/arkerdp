@@ -1871,7 +1871,9 @@ impl RdpWorkspace {
                                 let h = (f32::from(bounds.size.height) * scale).round() as i32;
                                 let hwnd_raw = window_hwnd_raw(window);
 
-                                if let Some(prof) = pending_arc.lock().take() {
+                                if w >= 200 && h >= 150
+                                    && let Some(prof) = pending_arc.lock().take()
+                                {
                                     match EmbeddedRdpSession::connect(
                                         hwnd_raw, &data_dir, &prof, x, y, w, h,
                                     ) {

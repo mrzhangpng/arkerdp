@@ -11,5 +11,5 @@ pub use model::{
     AppSettings, ConnectionGroup, ConnectionProfile, Density, DisplayMode, HostStatus, LatencyState,
     ResolutionPreset, ThemeMode,
 };
-pub use rdp_file::{export_rdp, parse_rdp};
+pub use rdp_file::{export_rdp, export_rdp_with_size, parse_rdp};
 pub use store::{AppStore, StoreError};
