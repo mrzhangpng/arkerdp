@@ -94,6 +94,12 @@ impl RdpWorkspace {
                 cx.notify();
             }
         });
+        let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+            if matches!(this.active_view, ActiveView::RdpTab(_)) {
+                window.refresh();
+                cx.notify();
+            }
+        });
 
         // Auto-import Windows Registry's 10 MRU entries on first launch when store is empty.
         let mut toast = None;
@@ -127,7 +133,7 @@ impl RdpWorkspace {
             group_modal_input: None,
             toast,
             focus_handle: cx.focus_handle(),
-            _subs: vec![sub],
+            _subs: vec![sub, bounds_sub],
         };
 
         if ws.store.settings.probe_on_startup && !ws.store.profiles.is_empty() {

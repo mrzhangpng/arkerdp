@@ -18,12 +18,20 @@ pub enum EmbedError {
     Win32(String),
 }
 
-/// Hosts a native Windows `MsRdpClient` ActiveX control inside a child `HWND` layered over GPUI.
+/// Hosts a native Windows `MsRdpClient` ActiveX control inside an owned `WS_POPUP` container
+/// positioned over the GPUI viewport in screen coordinates.
+///
+/// Why an owned `WS_POPUP` instead of `WS_CHILD`: GPUI creates its main window with
+/// `WS_EX_NOREDIRECTIONBITMAP` + DirectComposition, which hides/occludes GDI/ActiveX `WS_CHILD`
+/// windows. An owned `WS_POPUP` has its own DWM composition surface while staying locked above
+/// the owner window in Z-order and minimizing/closing with it.
 #[cfg(windows)]
 pub struct EmbeddedRdpSession {
-    host_hwnd: windows::Win32::Foundation::HWND,
+    owner_hwnd: windows::Win32::Foundation::HWND,
+    popup_hwnd: windows::Win32::Foundation::HWND,
+    ax_hwnd: windows::Win32::Foundation::HWND,
     disp: windows::Win32::System::Com::IDispatch,
-    last_size: (i32, i32),
+    last_rect: (i32, i32, i32, i32),
     visible: bool,
     state: RdpSessionState,
 }
@@ -222,23 +230,24 @@ mod com_disp {
 #[cfg(windows)]
 impl EmbeddedRdpSession {
     pub fn connect(
-        parent_hwnd_raw: isize,
+        owner_hwnd_raw: isize,
         data_dir: &Path,
         profile: &ConnectionProfile,
-        x: i32,
-        y: i32,
+        client_x: i32,
+        client_y: i32,
         width: i32,
         height: i32,
     ) -> Result<Self, EmbedError> {
         use crate::credential::load_profile_secret;
         use std::ffi::c_void;
         use std::sync::OnceLock;
-        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+        use windows::Win32::Graphics::Gdi::{BLACK_BRUSH, ClientToScreen, GetStockObject, HBRUSH};
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IDispatch};
-        use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
-            WS_VISIBLE,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, WNDCLASSW,
+            WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
         };
         use windows::core::{HRESULT, Interface, PCWSTR, s, w};
 
@@ -274,15 +283,63 @@ impl EmbeddedRdpSession {
             .as_ref()
             .map_err(|e| EmbedError::Win32(e.clone()))?;
 
+        unsafe extern "system" fn host_wnd_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
+        static HOST_CLASS: OnceLock<()> = OnceLock::new();
+        HOST_CLASS.get_or_init(|| unsafe {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let brush = HBRUSH(GetStockObject(BLACK_BRUSH).0);
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(host_wnd_proc),
+                hInstance: hinst.into(),
+                hbrBackground: brush,
+                lpszClassName: w!("ArkeRdpViewportHost"),
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+        });
+
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
 
-        let parent = HWND(parent_hwnd_raw as *mut c_void);
+        let owner_hwnd = HWND(owner_hwnd_raw as *mut c_void);
         let w_px = width.max(320);
         let h_px = height.max(240);
 
-        // Verified CLSIDs / ProgIDs registered in Windows mstscax.dll
+        let mut pt = POINT {
+            x: client_x,
+            y: client_y,
+        };
+        unsafe {
+            let _ = ClientToScreen(owner_hwnd, &mut pt);
+        }
+
+        let popup_hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("ArkeRdpViewportHost"),
+                w!("ArkeRdpViewport"),
+                WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                pt.x,
+                pt.y,
+                w_px,
+                h_px,
+                Some(owner_hwnd),
+                None,
+                None,
+                None,
+            )
+            .map_err(|e| EmbedError::Win32(format!("CreateWindowExW(popup): {e}")))?
+        };
+
         let clsid_candidates = [
             "{8B918B82-7985-4C24-89DF-C33AD2BBFBCD}", // MsTscAx.MsTscAx.10
             "{A3BC03A0-041D-42E3-AD22-882B7865C9C5}", // MsTscAx.MsTscAx.9
@@ -290,53 +347,56 @@ impl EmbeddedRdpSession {
             "MsTscAx.MsTscAx",
         ];
 
-        let mut created_hwnd = None;
+        let mut created_ax = None;
         let mut rdp_disp: Option<IDispatch> = None;
 
         for clsid_str in clsid_candidates {
             let title_w: Vec<u16> = clsid_str.encode_utf16().chain(std::iter::once(0)).collect();
-            let hwnd = unsafe {
+            let ax = unsafe {
                 CreateWindowExW(
                     Default::default(),
                     w!("AtlAxWin"),
                     PCWSTR(title_w.as_ptr()),
                     WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                    x,
-                    y,
+                    0,
+                    0,
                     w_px,
                     h_px,
-                    Some(parent),
+                    Some(popup_hwnd),
                     None,
                     None,
                     None,
                 )
             };
-            let Ok(hwnd) = hwnd else {
+            let Ok(ax) = ax else {
                 continue;
             };
 
             let mut unk_raw: *mut c_void = std::ptr::null_mut();
-            let hr = unsafe { (atl.get_control)(hwnd, &mut unk_raw) };
+            let hr = unsafe { (atl.get_control)(ax, &mut unk_raw) };
             if hr.is_err() || unk_raw.is_null() {
                 unsafe {
-                    let _ = DestroyWindow(hwnd);
+                    let _ = DestroyWindow(ax);
                 }
                 continue;
             }
             let unk: windows::core::IUnknown = unsafe { windows::core::IUnknown::from_raw(unk_raw) };
             if let Ok(disp) = unk.cast::<IDispatch>() {
-                created_hwnd = Some(hwnd);
+                created_ax = Some(ax);
                 rdp_disp = Some(disp);
                 break;
             }
             unsafe {
-                let _ = DestroyWindow(hwnd);
+                let _ = DestroyWindow(ax);
             }
         }
 
-        let (host_hwnd, disp) = match (created_hwnd, rdp_disp) {
+        let (ax_hwnd, disp) = match (created_ax, rdp_disp) {
             (Some(h), Some(d)) => (h, d),
             _ => {
+                unsafe {
+                    let _ = DestroyWindow(popup_hwnd);
+                }
                 return Err(EmbedError::Win32(
                     "Unable to instantiate MsRdpClient ActiveX control".to_owned(),
                 ));
@@ -393,44 +453,66 @@ impl EmbeddedRdpSession {
         com_disp::call_zero(&disp, "Connect").map_err(EmbedError::Win32)?;
 
         Ok(Self {
-            host_hwnd,
+            owner_hwnd,
+            popup_hwnd,
+            ax_hwnd,
             disp,
-            last_size: (w_px, h_px),
+            last_rect: (pt.x, pt.y, w_px, h_px),
             visible: true,
             state: RdpSessionState::Connecting,
         })
     }
 
-    pub fn set_bounds(&mut self, x: i32, y: i32, width: i32, height: i32, show: bool) {
+    pub fn set_bounds(&mut self, client_x: i32, client_y: i32, width: i32, height: i32, show: bool) {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
         use windows::Win32::UI::WindowsAndMessaging::{
-            HWND_TOP, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
-            ShowWindow,
+            IsIconic, IsWindowVisible, SW_HIDE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW,
+            SetWindowPos, ShowWindow,
         };
 
         let w = width.max(1);
         let h = height.max(1);
+        let owner_ready = unsafe {
+            !IsIconic(self.owner_hwnd).as_bool() && IsWindowVisible(self.owner_hwnd).as_bool()
+        };
 
-        unsafe {
-            if show {
-                let _ = SetWindowPos(
-                    self.host_hwnd,
-                    Some(HWND_TOP),
-                    x,
-                    y,
-                    w,
-                    h,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                if !self.visible {
-                    let _ = ShowWindow(self.host_hwnd, SW_SHOWNOACTIVATE);
-                    self.visible = true;
-                }
-            } else if self.visible {
-                let _ = ShowWindow(self.host_hwnd, SW_HIDE);
-                self.visible = false;
+        if show && owner_ready {
+            let mut pt = POINT {
+                x: client_x,
+                y: client_y,
+            };
+            unsafe {
+                let _ = ClientToScreen(self.owner_hwnd, &mut pt);
             }
+            let rect = (pt.x, pt.y, w, h);
+            if !self.visible || self.last_rect != rect {
+                unsafe {
+                    let flags = if self.visible {
+                        SWP_NOZORDER | SWP_NOACTIVATE
+                    } else {
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW
+                    };
+                    let _ = SetWindowPos(self.popup_hwnd, None, pt.x, pt.y, w, h, flags);
+                    let _ = SetWindowPos(
+                        self.ax_hwnd,
+                        None,
+                        0,
+                        0,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                self.visible = true;
+                self.last_rect = rect;
+            }
+        } else if self.visible {
+            unsafe {
+                let _ = ShowWindow(self.popup_hwnd, SW_HIDE);
+            }
+            self.visible = false;
         }
-        self.last_size = (w, h);
     }
 
     pub fn poll_state(&mut self) -> RdpSessionState {
@@ -459,7 +541,8 @@ impl Drop for EmbeddedRdpSession {
         use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
         let _ = com_disp::call_zero(&self.disp, "Disconnect");
         unsafe {
-            let _ = DestroyWindow(self.host_hwnd);
+            let _ = DestroyWindow(self.ax_hwnd);
+            let _ = DestroyWindow(self.popup_hwnd);
         }
     }
 }
@@ -467,7 +550,7 @@ impl Drop for EmbeddedRdpSession {
 #[cfg(not(windows))]
 impl EmbeddedRdpSession {
     pub fn connect(
-        _parent_hwnd_raw: isize,
+        _owner_hwnd_raw: isize,
         _data_dir: &Path,
         _profile: &ConnectionProfile,
         _x: i32,
