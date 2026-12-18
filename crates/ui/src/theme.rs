@@ -439,7 +439,7 @@ fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
 pub fn frame() -> Rgba {
     let pal = p();
     if mica() {
-        let a = if is_dark() { 0.55 } else { 0.45 };
+        let a = if is_dark() { 0.72 } else { 0.55 };
         alpha(pal.ground, a)
     } else {
         pal.ground
@@ -449,7 +449,7 @@ pub fn frame() -> Rgba {
 pub fn paper() -> Rgba {
     let pal = p();
     if mica() {
-        let a = if is_dark() { 0.72 } else { 0.85 };
+        let a = if is_dark() { 0.88 } else { 0.88 };
         alpha(pal.surface, a)
     } else {
         pal.surface
@@ -517,23 +517,52 @@ pub fn text_on_disabled() -> Rgba {
     text_disabled()
 }
 
+fn luminance(c: Rgba) -> f32 {
+    let lin = |v: f32| {
+        if v <= 0.039_28 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+fn contrast_ratio(fg: Rgba, bg: Rgba) -> f32 {
+    let a = luminance(fg);
+    let b = luminance(bg);
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 pub fn signal() -> Rgba {
     let raw = ACCENT_RGB.load(Ordering::Relaxed);
     if raw == u32::MAX {
         p().signal
     } else {
-        let c = hex(raw & 0x00ff_ffff);
+        let base = hex(raw & 0x00ff_ffff);
+        let pal = p();
+        let target_contrast = 4.6;
+        let mut c = base;
         if is_dark() {
-            // Ensure dark-theme legibility by lifting dark accents slightly toward white.
-            let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-            if lum < 0.25 {
-                mix(c, hex(0xffffff), 0.28)
-            } else {
-                c
+            let mut t = 0.0f32;
+            while (contrast_ratio(c, pal.surface) < target_contrast
+                || contrast_ratio(c, pal.ground) < target_contrast)
+                && t < 0.78
+            {
+                t += 0.04;
+                c = mix(base, hex(0xffffff), t);
             }
         } else {
-            c
+            let mut t = 0.0f32;
+            while (contrast_ratio(c, pal.surface) < target_contrast
+                || contrast_ratio(c, pal.ground) < target_contrast)
+                && t < 0.78
+            {
+                t += 0.04;
+                c = mix(base, hex(0x000000), t);
+            }
         }
+        c
     }
 }
 

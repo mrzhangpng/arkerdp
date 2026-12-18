@@ -642,3 +642,27 @@ pub fn trim_process_working_set() {
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
     }
 }
+
+/// Syncs Windows 11 DWM immersive dark mode (`DWMWA_USE_IMMERSIVE_DARK_MODE`) so Mica backdrop
+/// matches the app's Light vs Dark/DarkGray theme instead of blending light Mica behind dark UI.
+pub fn set_window_immersive_dark_mode(hwnd_raw: isize, dark: bool) {
+    #[cfg(windows)]
+    unsafe {
+        use std::ffi::c_void;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::Graphics::Dwm::{
+            DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+        };
+        let val: i32 = i32::from(dark);
+        let _ = DwmSetWindowAttribute(
+            HWND(hwnd_raw as *mut c_void),
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &val as *const i32 as *const c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (hwnd_raw, dark);
+    }
+}

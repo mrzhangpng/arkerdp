@@ -13,5 +13,8 @@ pub use credential::{
 pub use mstsc::launch_external_mstsc;
 pub use picker::{pick_rdp_files_to_import, pick_rdp_save_path};
 pub use probe::{ProbeUpdate, spawn_batch_probe};
-pub use rdp_embed::{EmbeddedRdpSession, RdpSessionState, trim_process_working_set};
+pub use rdp_embed::{
+    EmbeddedRdpSession, RdpSessionState, set_window_immersive_dark_mode,
+    trim_process_working_set,
+};
 pub use registry::import_windows_mru_connections;

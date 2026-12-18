@@ -15,8 +15,8 @@ use rdp_core::{
 use rdp_platform::{
     EmbeddedRdpSession, RdpSessionState, delete_profile_secret, import_windows_mru_connections,
     launch_external_mstsc, pick_rdp_files_to_import, pick_rdp_save_path,
-    probe::probe_targets_from_profiles, save_profile_secret, spawn_batch_probe,
-    sync_windows_credman, trim_process_working_set,
+    probe::probe_targets_from_profiles, save_profile_secret, set_window_immersive_dark_mode,
+    spawn_batch_probe, sync_windows_credman, trim_process_working_set,
 };
 use rdp_ui::components::{
     button_danger, button_ghost, button_primary, button_secondary, hairline_h, hairline_v,
@@ -75,6 +75,7 @@ pub struct RdpWorkspace {
     editor: Option<Entity<ProfileEditor>>,
     palette: Option<Entity<CommandPalette>>,
     group_modal_input: Option<Entity<TextInput>>,
+    group_editing_id: Option<String>,
     toast: Option<(String, bool)>,
 
     focus_handle: FocusHandle,
@@ -133,6 +134,7 @@ impl RdpWorkspace {
             editor: None,
             palette: None,
             group_modal_input: None,
+            group_editing_id: None,
             toast,
             focus_handle: cx.focus_handle(),
             _subs: vec![sub, bounds_sub],
@@ -536,6 +538,7 @@ impl RdpWorkspace {
             || self.palette.take().is_some()
             || self.group_modal_input.take().is_some()
         {
+            self.group_editing_id = None;
             window.focus(&self.focus_handle, cx);
             cx.notify();
         }
@@ -586,6 +589,10 @@ impl RdpWorkspace {
             gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
         );
         theme::apply_theme_mode(self.store.settings.theme, sys_dark);
+        let hwnd = window_hwnd_raw(window);
+        if hwnd != 0 {
+            set_window_immersive_dark_mode(hwnd, theme::is_dark());
+        }
     }
 }
 
@@ -879,6 +886,7 @@ impl RdpWorkspace {
                                             this.hide_all_embedded_sessions();
                                             let inp = cx.new(|cx| TextInput::new("输入分组名称，如：阿里云生产", cx));
                                             inp.update(cx, |i, cx| i.focus(window, cx));
+                                            this.group_editing_id = None;
                                             this.group_modal_input = Some(inp);
                                             cx.notify();
                                         }))
@@ -1373,6 +1381,60 @@ impl RdpWorkspace {
                                 StatusFilter::OfflineOnly,
                                 cx,
                             )),
+                    )
+                    .when_some(
+                        match &self.sidebar_filter {
+                            SidebarFilter::Group(gid) => self
+                                .store
+                                .groups
+                                .iter()
+                                .find(|g| g.id == *gid)
+                                .cloned(),
+                            _ => None,
+                        },
+                        |el, grp| {
+                            let grp_rename = grp.clone();
+                            let gid_del = grp.id.clone();
+                            let gname_del = grp.name.clone();
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(theme::s_6())
+                                    .child(button_ghost("grp-rename-btn", "重命名分组").on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.hide_all_embedded_sessions();
+                                            let inp = cx.new(|cx| {
+                                                let mut t = TextInput::new("输入新的分组名称", cx);
+                                                t.set_text(grp_rename.name.clone(), cx);
+                                                t
+                                            });
+                                            inp.update(cx, |i, cx| i.focus(window, cx));
+                                            this.group_editing_id = Some(grp_rename.id.clone());
+                                            this.group_modal_input = Some(inp);
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(button_danger("grp-delete-btn", "删除分组").on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.store.groups.retain(|g| g.id != gid_del);
+                                            for p in &mut this.store.profiles {
+                                                if p.group_id.as_deref() == Some(gid_del.as_str()) {
+                                                    p.group_id = None;
+                                                }
+                                            }
+                                            this.sidebar_filter = SidebarFilter::All;
+                                            let _ = this.store.save_connections();
+                                            this.show_toast(
+                                                format!("已删除分组「{gname_del}」（主机已移入未分组）"),
+                                                false,
+                                                cx,
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )),
+                            )
+                        },
                     ),
             )
             .child(hairline_h())
@@ -1759,6 +1821,7 @@ impl RdpWorkspace {
             .statuses
             .get(&p.id)
             .map_or(LatencyState::Unknown, |s| s.latency);
+        let pid_fav = p.id.clone();
         let pid_embed = p.id.clone();
         let pid_mstsc = p.id.clone();
         let pid_full = p.id.clone();
@@ -1766,10 +1829,31 @@ impl RdpWorkspace {
         let p_edit = p.clone();
         let p_exp = p.clone();
 
+        let mut group_chips = Vec::with_capacity(self.store.groups.len() + 2);
+        group_chips.push(self.inspector_group_chip(
+            p.id.clone(),
+            None,
+            "未分组".to_owned(),
+            p.group_id.is_none(),
+            cx,
+        ));
+        for g in &self.store.groups {
+            let active = p.group_id.as_deref() == Some(g.id.as_str());
+            group_chips.push(self.inspector_group_chip(
+                p.id.clone(),
+                Some(g.id.clone()),
+                g.name.clone(),
+                active,
+                cx,
+            ));
+        }
+
         div()
+            .id("inspector-scroll")
             .w(px(304.))
             .h_full()
             .flex_shrink_0()
+            .overflow_y_scroll()
             .p(theme::s_16())
             .flex()
             .flex_col()
@@ -1780,7 +1864,42 @@ impl RdpWorkspace {
                     .items_center()
                     .justify_between()
                     .gap(theme::s_8())
-                    .child(theme::type_dialog_title(div()).truncate().child(p.name.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme::s_6())
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .id("ins-fav-toggle")
+                                    .px(theme::s_4())
+                                    .py(px(2.))
+                                    .rounded(theme::r_4())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme::wash()))
+                                    .text_size(theme::fs_14())
+                                    .text_color(if p.favorite {
+                                        theme::signal()
+                                    } else {
+                                        theme::text_subtle()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(prof) = this
+                                            .store
+                                            .profiles
+                                            .iter_mut()
+                                            .find(|x| x.id == pid_fav)
+                                        {
+                                            prof.favorite = !prof.favorite;
+                                            let _ = this.store.save_connections();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(if p.favorite { "★" } else { "☆" }),
+                            )
+                            .child(theme::type_dialog_title(div()).truncate().child(p.name.clone())),
+                    )
                     .child(latency_pill(latency)),
             )
             .child(
@@ -1809,6 +1928,48 @@ impl RdpWorkspace {
                     ))
                     .child(info_pair("分辨率", p.resolution.label(), false))
                     .child(info_pair("连接次数", p.use_count.to_string(), true)),
+            )
+            .child(
+                section_card()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s_8())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(theme::type_card_heading(div()).child("所属分组"))
+                            .child(
+                                div()
+                                    .id("ins-new-group")
+                                    .px(theme::s_6())
+                                    .py(px(1.))
+                                    .rounded(theme::r_4())
+                                    .text_size(theme::fs_11())
+                                    .text_color(theme::signal())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme::wash()))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.hide_all_embedded_sessions();
+                                        let inp = cx.new(|cx| {
+                                            TextInput::new("输入分组名称，如：阿里云生产", cx)
+                                        });
+                                        inp.update(cx, |i, cx| i.focus(window, cx));
+                                        this.group_editing_id = None;
+                                        this.group_modal_input = Some(inp);
+                                        cx.notify();
+                                    }))
+                                    .child("+ 新建分组"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(theme::s_6())
+                            .children(group_chips),
+                    ),
             )
             .when(!p.tags.is_empty(), |el| {
                 el.child(
@@ -1896,6 +2057,63 @@ impl RdpWorkspace {
                         )),
                     ),
             )
+    }
+
+    fn inspector_group_chip(
+        &self,
+        profile_id: String,
+        target_gid: Option<String>,
+        label: String,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let chip_id = format!("ins-grp-{}", target_gid.as_deref().unwrap_or("none"));
+        div()
+            .id(gpui::ElementId::Name(chip_id.into()))
+            .h(theme::h_ctl_xs())
+            .px(theme::s_8())
+            .rounded(theme::r_8())
+            .bg(if active {
+                theme::signal_wash()
+            } else {
+                theme::surface()
+            })
+            .border_1()
+            .border_color(if active {
+                theme::signal_line()
+            } else {
+                theme::line()
+            })
+            .text_size(theme::fs_12())
+            .font_weight(if active {
+                theme::FW_STRONG
+            } else {
+                gpui::FontWeight::NORMAL
+            })
+            .text_color(if active {
+                theme::signal()
+            } else {
+                theme::text_muted()
+            })
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::wash()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(prof) = this
+                    .store
+                    .profiles
+                    .iter_mut()
+                    .find(|x| x.id == profile_id)
+                {
+                    prof.group_id = target_gid.clone();
+                    let _ = this.store.save_connections();
+                    this.show_toast(format!("已将 {} 移至「{}」", prof.name, label), false, cx);
+                    cx.notify();
+                }
+            }))
+            .child(label)
+            .into_any_element()
     }
 
     fn render_rdp_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2335,6 +2553,9 @@ impl RdpWorkspace {
         input: Entity<TextInput>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let is_rename = self.group_editing_id.is_some();
+        let editing_id = self.group_editing_id.clone();
+
         div()
             .id("group-modal-veil")
             .absolute()
@@ -2356,7 +2577,13 @@ impl RdpWorkspace {
                     .flex()
                     .flex_col()
                     .gap(theme::s_12())
-                    .child(theme::type_dialog_title(div()).child("新建主机分组"))
+                    .child(
+                        theme::type_dialog_title(div()).child(if is_rename {
+                            "重命名主机分组"
+                        } else {
+                            "新建主机分组"
+                        }),
+                    )
                     .child(input.clone())
                     .child(
                         div()
@@ -2366,29 +2593,41 @@ impl RdpWorkspace {
                             .child(button_secondary("grp-cancel", "取消").on_click(cx.listener(
                                 |this, _, window, cx| {
                                     this.group_modal_input = None;
+                                    this.group_editing_id = None;
                                     window.focus(&this.focus_handle, cx);
                                     cx.notify();
                                 },
                             )))
-                            .child(button_primary("grp-create", "创建").on_click(cx.listener(
-                                move |this, _, window, cx| {
-                                    let name = input.read(cx).text().trim().to_owned();
-                                    if !name.is_empty() {
-                                        let gid = AppStore::next_id("grp");
-                                        this.store.groups.push(ConnectionGroup {
-                                            id: gid.clone(),
-                                            name,
-                                            color_hex: None,
-                                            order: this.store.groups.len() as i32,
-                                        });
-                                        let _ = this.store.save_connections();
-                                        this.sidebar_filter = SidebarFilter::Group(gid);
-                                    }
-                                    this.group_modal_input = None;
-                                    window.focus(&this.focus_handle, cx);
-                                    cx.notify();
-                                },
-                            ))),
+                            .child(
+                                button_primary("grp-create", if is_rename { "保存" } else { "创建" })
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let name = input.read(cx).text().trim().to_owned();
+                                        if !name.is_empty() {
+                                            if let Some(ref gid) = editing_id {
+                                                if let Some(g) =
+                                                    this.store.groups.iter_mut().find(|g| &g.id == gid)
+                                                {
+                                                    g.name = name;
+                                                }
+                                                let _ = this.store.save_connections();
+                                            } else {
+                                                let gid = AppStore::next_id("grp");
+                                                this.store.groups.push(ConnectionGroup {
+                                                    id: gid.clone(),
+                                                    name,
+                                                    color_hex: None,
+                                                    order: this.store.groups.len() as i32,
+                                                });
+                                                let _ = this.store.save_connections();
+                                                this.sidebar_filter = SidebarFilter::Group(gid);
+                                            }
+                                        }
+                                        this.group_modal_input = None;
+                                        this.group_editing_id = None;
+                                        window.focus(&this.focus_handle, cx);
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
     }

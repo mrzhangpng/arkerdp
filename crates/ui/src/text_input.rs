@@ -811,8 +811,40 @@ impl Render for TextInput {
             box_el = box_el.font_family(theme::mono_font());
         }
 
-        box_el.child(TextElement {
-            input: cx.entity(),
-        })
+        let show_clear = !self.content.is_empty() && !self.masked;
+
+        box_el
+            .gap(theme::s_4())
+            .child(div().flex_1().min_w_0().child(TextElement {
+                input: cx.entity(),
+            }))
+            .when(show_clear, |el| {
+                el.child(
+                    div()
+                        .id(("input-clear", cx.entity_id().as_u64()))
+                        .size(px(18.))
+                        .flex_shrink_0()
+                        .rounded(theme::R_FULL)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(theme::fs_12())
+                        .text_color(theme::text_subtle())
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.content = SharedString::default();
+                            this.selected_range = 0..0;
+                            this.selection_reversed = false;
+                            this.marked_range = None;
+                            this.scroll_x = Pixels::ZERO;
+                            window.notify_text_input_changed(&this.focus_handle);
+                            cx.emit(InputEvent::Changed);
+                            cx.notify();
+                        }))
+                        .child("×"),
+                )
+            })
     }
 }
