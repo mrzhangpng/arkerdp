@@ -1,0 +1,29 @@
+[package]
+name = "rdp-app"
+description = "ArkeRDP: Arke-styled Windows RDP manager built with Rust + GPUI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "arkerdp"
+path = "src/main.rs"
+
+[dependencies]
+rdp-core.workspace = true
+rdp-platform.workspace = true
+rdp-ui.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+raw-window-handle.workspace = true
+parking_lot.workspace = true
+log.workspace = true
+env_logger.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+gpui_windows.workspace = true
+
+[target.'cfg(windows)'.dependencies.windows]
+workspace = true
+features = ["Win32_System_SystemInformation"]

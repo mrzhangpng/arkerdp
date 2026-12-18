@@ -1,0 +1,117 @@
+//! `rdp-app`: ArkeRDP application layer built on GPUI and Arke's visual architecture.
+
+mod editor;
+mod palette;
+mod workspace;
+
+use gpui::{App, AppContext, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use rdp_core::{AppStore, ThemeMode};
+use rdp_ui::{bind_input_keys, theme};
+use workspace::{
+    CloseActiveTab, DismissOverlay, FocusSearch, NewConnection, OpenPalette, OpenSettings,
+    ProbeAll, RdpWorkspace, ToggleSidebar,
+};
+
+pub fn run() {
+    let store = AppStore::load_default().unwrap_or_else(|e| {
+        log::error!("Failed to load AppStore, falling back to temp store: {e}");
+        AppStore::load_from_dir(std::env::temp_dir().join("ArkeRDP"))
+            .expect("fallback store creation")
+    });
+
+    apply_initial_theme(&store);
+
+    gpui_platform::application().run(move |cx: &mut App| {
+        bind_input_keys(cx);
+        bind_app_keys(cx);
+
+        let appearance = if store.settings.use_mica && is_windows_11() {
+            gpui::WindowBackgroundAppearance::MicaBackdrop
+        } else {
+            gpui::WindowBackgroundAppearance::Opaque
+        };
+
+        let bounds = WindowBounds::Windowed(gpui::Bounds::centered(
+            None,
+            size(px(1220.), px(780.)),
+            cx,
+        ));
+
+        let opts = WindowOptions {
+            window_bounds: Some(bounds),
+            titlebar: Some(TitlebarOptions {
+                title: Some("ArkeRDP".into()),
+                appears_transparent: true,
+                traffic_light_position: None,
+            }),
+            window_decorations: Some(gpui::WindowDecorations::Client),
+            window_background: appearance,
+            focus: true,
+            show: true,
+            window_min_size: Some(size(px(860.), px(560.))),
+            ..Default::default()
+        };
+
+        let initial_store = store;
+        let _ = cx.open_window(opts, |window, cx| {
+            let sys_dark = matches!(
+                window.appearance(),
+                gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+            );
+            theme::apply_theme_mode(initial_store.settings.theme, sys_dark);
+            cx.new(|cx| RdpWorkspace::new(initial_store, window, cx))
+        });
+
+        cx.activate(true);
+    });
+}
+
+fn apply_initial_theme(store: &AppStore) {
+    theme::set_density(store.settings.density);
+    theme::set_accent(store.settings.accent_rgb);
+    theme::set_scale(store.settings.scale_pct);
+    theme::set_sidebar_collapsed(store.settings.sidebar_collapsed);
+    theme::set_sidebar_base(store.settings.sidebar_width);
+    theme::set_mica(store.settings.use_mica && is_windows_11());
+    let dark = matches!(store.settings.theme, ThemeMode::Dark | ThemeMode::DarkGray);
+    theme::apply_theme_mode(store.settings.theme, dark);
+}
+
+fn bind_app_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-k", OpenPalette, None),
+        KeyBinding::new("ctrl-n", NewConnection, None),
+        KeyBinding::new("ctrl-f", FocusSearch, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-w", CloseActiveTab, None),
+        KeyBinding::new("f5", ProbeAll, None),
+        KeyBinding::new("escape", DismissOverlay, None),
+    ]);
+}
+
+#[cfg(windows)]
+fn is_windows_11() -> bool {
+    // Windows 11 starts at build 22000; Mica requires 22000+.
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+    unsafe {
+        let mut info = OSVERSIONINFOW {
+            dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+            ..Default::default()
+        };
+        // RtlGetVersion via ntdll avoids manifest version lie.
+        #[link(name = "ntdll")]
+        unsafe extern "system" {
+            fn RtlGetVersion(lp_version_information: *mut OSVERSIONINFOW) -> i32;
+        }
+        if RtlGetVersion(&mut info) == 0 {
+            return info.dwMajorVersion >= 10 && info.dwBuildNumber >= 22000;
+        }
+    }
+    true
+}
+
+#[cfg(not(windows))]
+fn is_windows_11() -> bool {
+    false
+}
