@@ -1,9 +1,10 @@
 use crate::editor::{EditorAction, ProfileEditor};
 use crate::palette::{CommandPalette, PaletteCommand};
 use gpui::{
-    App, Context, Entity, FocusHandle, Focusable, MouseButton, SharedString, Subscription,
-    Window, WindowControlArea, actions, canvas, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, Image, ImageFormat, MouseButton, SharedString,
+    Subscription, Window, WindowControlArea, actions, canvas, div, img, prelude::*, px,
 };
+use std::sync::OnceLock;
 use parking_lot::Mutex;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rdp_core::filter::{SidebarFilter, SortField, SortOrder, StatusFilter, filter_and_sort};
@@ -938,17 +939,9 @@ impl RdpWorkspace {
                                 .items_center()
                                 .gap(theme::s_8())
                                 .child(
-                                    div()
+                                    img(brand_logo())
                                         .size(px(22.))
-                                        .rounded(theme::r_4())
-                                        .bg(theme::signal())
-                                        .text_color(theme::on_signal())
-                                        .text_size(theme::fs_12())
-                                        .font_weight(theme::FW_STRONG)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child("R"),
+                                        .rounded(theme::r_4()),
                                 )
                                 .child(
                                     div()
@@ -3124,6 +3117,17 @@ fn caption_btn_close(id: &'static str, label: &'static str) -> impl IntoElement 
         .text_color(theme::text_muted())
         .hover(|s| s.bg(theme::danger()).text_color(theme::on_signal()))
         .child(label)
+}
+
+fn brand_logo() -> Arc<Image> {
+    static LOGO: OnceLock<Arc<Image>> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../assets/arkerdp.png").to_vec(),
+        ))
+    })
+    .clone()
 }
 
 fn window_hwnd_raw(window: &Window) -> isize {
