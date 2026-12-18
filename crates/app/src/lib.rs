@@ -2,6 +2,7 @@
 
 mod editor;
 mod palette;
+mod single_instance;
 mod workspace;
 
 use gpui::{App, AppContext, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px, size};
@@ -13,6 +14,10 @@ use workspace::{
 };
 
 pub fn run() {
+    let Some(_instance_guard) = single_instance::acquire_or_activate_existing() else {
+        return;
+    };
+
     let store = AppStore::load_default().unwrap_or_else(|e| {
         log::error!("Failed to load AppStore, falling back to temp store: {e}");
         AppStore::load_from_dir(std::env::temp_dir().join("ArkeRDP"))
