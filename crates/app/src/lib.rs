@@ -64,6 +64,7 @@ pub fn run() {
 
         let initial_store = store;
         let _ = cx.open_window(opts, |window, cx| {
+            apply_window_icon(window);
             let sys_dark = matches!(
                 window.appearance(),
                 gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
@@ -125,3 +126,36 @@ fn is_windows_11() -> bool {
 fn is_windows_11() -> bool {
     false
 }
+
+#[cfg(windows)]
+fn apply_window_icon(window: &gpui::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW, SendMessageW,
+        WM_SETICON,
+    };
+    use windows::core::PCWSTR;
+
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::Win32(win32) = handle.as_raw()
+    {
+        let hwnd = HWND(win32.hwnd.get() as *mut c_void);
+        unsafe {
+            if let Ok(hinst) = GetModuleHandleW(None) {
+                let res_id = PCWSTR(1usize as *const u16);
+                if let Ok(icon) =
+                    LoadImageW(Some(hinst.into()), res_id, IMAGE_ICON, 0, 0, LR_DEFAULTSIZE | LR_SHARED)
+                {
+                    let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0 as isize)));
+                    let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(icon.0 as isize)));
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_window_icon(_window: &gpui::Window) {}
