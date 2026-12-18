@@ -13,7 +13,9 @@ pub use credential::{
     delete_profile_secret, load_profile_secret, save_profile_secret, sync_windows_credman,
 };
 pub use mstsc::launch_external_mstsc;
-pub use picker::{pick_rdp_files_to_import, pick_rdp_save_path};
+pub use picker::{
+    pick_rdp_files_to_import, pick_rdp_save_path, spawn_pick_rdp_files, spawn_pick_rdp_save,
+};
 pub use probe::{ProbeUpdate, spawn_batch_probe};
 pub use rdp_embed::{
     EmbeddedRdpSession, RdpSessionState, set_window_immersive_dark_mode,

@@ -17,9 +17,9 @@ use rdp_platform::{
     CURRENT_VERSION, EmbeddedRdpSession, REPO_RELEASES_URL, RdpSessionState, ReleaseInfo,
     UpdateCheckResult, check_latest_release, delete_profile_secret, download_and_apply_update,
     hide_main_window_to_tray, import_windows_mru_connections, launch_external_mstsc,
-    pick_rdp_files_to_import, pick_rdp_save_path, probe::probe_targets_from_profiles,
-    save_profile_secret, set_close_to_tray, set_window_immersive_dark_mode, spawn_batch_probe,
-    sync_windows_credman, trim_process_working_set,
+    probe::probe_targets_from_profiles, save_profile_secret, set_close_to_tray,
+    set_window_immersive_dark_mode, spawn_batch_probe, spawn_pick_rdp_files,
+    spawn_pick_rdp_save, sync_windows_credman, trim_process_working_set,
 };
 use rdp_ui::components::{
     button_danger, button_ghost, button_primary, button_secondary, hairline_h, hairline_v,
@@ -576,39 +576,86 @@ impl RdpWorkspace {
 
     fn import_rdp_files(&mut self, window: &Window, cx: &mut Context<Self>) {
         let hwnd = window_hwnd_raw(window);
-        let paths = pick_rdp_files_to_import(hwnd);
-        if paths.is_empty() {
-            return;
-        }
-        let mut parsed = Vec::new();
-        for path in paths {
-            if let Ok(bytes) = std::fs::read(&path) {
-                let stem = path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("导入连接");
-                if let Some(p) = parse_rdp(&bytes, stem, AppStore::next_id("file")) {
-                    parsed.push(p);
+        let rx = spawn_pick_rdp_files(hwnd);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                match rx.try_recv() {
+                    Ok(paths) => {
+                        if paths.is_empty() {
+                            break;
+                        }
+                        let mut parsed = Vec::new();
+                        for path in paths {
+                            if let Ok(bytes) = std::fs::read(&path) {
+                                let stem = path
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("导入连接");
+                                if let Some(p) = parse_rdp(&bytes, stem, AppStore::next_id("file"))
+                                {
+                                    parsed.push(p);
+                                }
+                            }
+                        }
+                        let _ = this.update(cx, |this, cx| {
+                            let added = this.store.merge_imported(parsed);
+                            if added > 0 {
+                                let _ = this.store.save_connections();
+                                this.run_probe_all(cx);
+                            }
+                            this.show_toast(
+                                format!("已从 .rdp 文件导入 {added} 条连接"),
+                                false,
+                                cx,
+                            );
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
                 }
             }
-        }
-        let added = self.store.merge_imported(parsed);
-        if added > 0 {
-            let _ = self.store.save_connections();
-            self.run_probe_all(cx);
-        }
-        self.show_toast(format!("已从 .rdp 文件导入 {added} 条连接"), false, cx);
+        })
+        .detach();
     }
 
-    fn export_profile_rdp(&mut self, profile: &ConnectionProfile, window: &Window, cx: &mut Context<Self>) {
+    fn export_profile_rdp(
+        &mut self,
+        profile: &ConnectionProfile,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let hwnd = window_hwnd_raw(window);
-        if let Some(path) = pick_rdp_save_path(hwnd, &profile.name) {
-            let content = export_rdp(profile, profile.display_mode == DisplayMode::Fullscreen);
-            match std::fs::write(&path, content) {
-                Ok(()) => self.show_toast(format!("已导出 {}", path.display()), false, cx),
-                Err(e) => self.show_toast(format!("导出失败: {e}"), true, cx),
+        let rx = spawn_pick_rdp_save(hwnd, profile.name.clone());
+        let content = export_rdp(profile, profile.display_mode == DisplayMode::Fullscreen);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
+                match rx.try_recv() {
+                    Ok(Some(path)) => {
+                        let res = std::fs::write(&path, &content);
+                        let _ = this.update(cx, |this, cx| match res {
+                            Ok(()) => {
+                                this.show_toast(format!("已导出 {}", path.display()), false, cx);
+                            }
+                            Err(e) => {
+                                this.show_toast(format!("导出失败: {e}"), true, cx);
+                            }
+                        });
+                        break;
+                    }
+                    Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => continue,
+                }
             }
-        }
+        })
+        .detach();
     }
 
     fn delete_profile(&mut self, id: &str, cx: &mut Context<Self>) {

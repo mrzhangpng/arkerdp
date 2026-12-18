@@ -1,5 +1,30 @@
 use std::path::PathBuf;
 
+/// Opens a native Windows file picker for importing one or more `.rdp` files on a background STA thread
+/// so the caller's UI message loop never deadlocks or re-enters `App` borrow.
+pub fn spawn_pick_rdp_files(_owner_hwnd: isize) -> std::sync::mpsc::Receiver<Vec<PathBuf>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // Use owner=0 on background thread to avoid cross-thread modal SendMessage into GPUI's App borrow.
+        let res = pick_rdp_files_to_import(0);
+        let _ = tx.send(res);
+    });
+    rx
+}
+
+/// Opens a native Windows Save As dialog on a background STA thread.
+pub fn spawn_pick_rdp_save(
+    _owner_hwnd: isize,
+    default_name: String,
+) -> std::sync::mpsc::Receiver<Option<PathBuf>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let res = pick_rdp_save_path(0, &default_name);
+        let _ = tx.send(res);
+    });
+    rx
+}
+
 /// Opens a native Windows file picker for importing one or more `.rdp` files.
 pub fn pick_rdp_files_to_import(owner_hwnd: isize) -> Vec<PathBuf> {
     #[cfg(windows)]

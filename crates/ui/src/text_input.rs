@@ -222,6 +222,13 @@ impl TextInput {
         self.offset_from_utf16(range.start)..self.offset_from_utf16(range.end)
     }
 
+    fn clamp_range(&self, range: Range<usize>) -> Range<usize> {
+        let len = self.content.len();
+        let start = self.content.floor_char_boundary(range.start.min(len));
+        let end = self.content.floor_char_boundary(range.end.min(len));
+        if start <= end { start..end } else { end..start }
+    }
+
     fn move_to(&mut self, offset: usize, window: &Window, cx: &mut Context<Self>) {
         self.selected_range = offset..offset;
         self.selection_reversed = false;
@@ -400,7 +407,7 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.range_from_utf16(&range_utf16);
+        let range = self.clamp_range(self.range_from_utf16(&range_utf16));
         actual_range.replace(self.range_to_utf16(&range));
         Some(self.content[range].to_string())
     }
@@ -450,11 +457,13 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .or_else(|| self.marked_range.clone())
-            .unwrap_or_else(|| self.selected_range.clone());
+        let range = self.clamp_range(
+            range_utf16
+                .as_ref()
+                .map(|r| self.range_from_utf16(r))
+                .or_else(|| self.marked_range.clone())
+                .unwrap_or_else(|| self.selected_range.clone()),
+        );
 
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
@@ -476,11 +485,13 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range_utf16
-            .as_ref()
-            .map(|r| self.range_from_utf16(r))
-            .or_else(|| self.marked_range.clone())
-            .unwrap_or_else(|| self.selected_range.clone());
+        let range = self.clamp_range(
+            range_utf16
+                .as_ref()
+                .map(|r| self.range_from_utf16(r))
+                .or_else(|| self.marked_range.clone())
+                .unwrap_or_else(|| self.selected_range.clone()),
+        );
 
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])

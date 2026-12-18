@@ -201,8 +201,7 @@ fn is_newer_version(latest: &str, current: &str) -> bool {
 #[cfg(windows)]
 fn resolve_latest_tag_via_web() -> Result<Option<String>, String> {
     use windows::Win32::Networking::WinHttp::{
-        WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
-        WINHTTP_QUERY_LOCATION,
+        WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_LOCATION,
     };
 
     let (status, location, _) = winhttp_request(

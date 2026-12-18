@@ -103,7 +103,6 @@ impl Drop for TrayGuard {
 #[cfg(windows)]
 mod win_impl {
     use super::{hide_main_window_to_tray, request_force_quit, show_main_window};
-    use std::ffi::c_void;
     use std::sync::Arc;
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicIsize, Ordering};

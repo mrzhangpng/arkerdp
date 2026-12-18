@@ -14,6 +14,8 @@ use workspace::{
 };
 
 pub fn run() {
+    install_panic_hook();
+
     if std::env::args().any(|a| a == "--after-update") {
         std::thread::sleep(std::time::Duration::from_millis(700));
     }
@@ -77,10 +79,14 @@ pub fn run() {
             let view_for_close = view.clone();
             window.on_window_should_close(cx, move |_window, cx| {
                 if rdp_platform::close_to_tray() && !rdp_platform::is_force_quit() {
-                    let _ = view_for_close.update(cx, |this, cx| {
-                        this.prepare_hide_to_tray(cx);
-                    });
-                    rdp_platform::hide_main_window_to_tray();
+                    let v = view_for_close.clone();
+                    cx.spawn(async move |cx| {
+                        let _ = v.update(cx, |this, cx| {
+                            this.prepare_hide_to_tray(cx);
+                        });
+                        rdp_platform::hide_main_window_to_tray();
+                    })
+                    .detach();
                     return false;
                 }
                 true
@@ -174,3 +180,13 @@ fn apply_window_icon(window: &gpui::Window) {
 
 #[cfg(not(windows))]
 fn apply_window_icon(_window: &gpui::Window) {}
+
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| {
+        let dir = rdp_core::AppStore::default_data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let bt = std::backtrace::Backtrace::force_capture();
+        let msg = format!("ArkeRDP panic:\n{info}\n\nBacktrace:\n{bt}\n");
+        let _ = std::fs::write(dir.join("crash.log"), msg);
+    }));
+}
