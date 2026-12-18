@@ -1963,6 +1963,18 @@ impl RdpWorkspace {
                             .items_center()
                             .gap(theme::s_6())
                             .child(
+                                button_ghost("rdp-fullscreen", "全屏").on_click(
+                                    cx.listener({
+                                        let sess_fs = session_arc.clone();
+                                        move |_, _, _, _| {
+                                            if let Some(s) = sess_fs.lock().as_mut() {
+                                                s.set_fullscreen(true);
+                                            }
+                                        }
+                                    }),
+                                ),
+                            )
+                            .child(
                                 button_ghost("rdp-popout", "弹出 mstsc 窗口").on_click(
                                     cx.listener(move |this, _, window, cx| {
                                         this.connect_profile(

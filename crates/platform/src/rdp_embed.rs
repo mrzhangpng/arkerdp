@@ -32,6 +32,8 @@ pub struct EmbeddedRdpSession {
     ax_hwnd: windows::Win32::Foundation::HWND,
     disp: windows::Win32::System::Com::IDispatch,
     last_rect: (i32, i32, i32, i32),
+    last_remote_size: (i32, i32),
+    fit_window: bool,
     visible: bool,
     state: RdpSessionState,
 }
@@ -167,6 +169,44 @@ mod com_disp {
                 None,
             )
             .map_err(|e| format!("Invoke({name}()): {e}"))
+        }
+    }
+
+    pub fn call_update_display(disp: &IDispatch, width: u32, height: u32) {
+        let Ok(dispid) = get_dispid(disp, "UpdateSessionDisplaySettings") else {
+            return;
+        };
+        // COM IDispatch rgvarg is in reverse parameter order:
+        // UpdateSessionDisplaySettings(ulDesktopWidth, ulDesktopHeight, ulPhysicalWidth, ulPhysicalHeight, ulOrientation, ulDesktopScaleFactor, ulDeviceScaleFactor)
+        let mut args = [
+            var_i4(100),
+            var_i4(100),
+            var_i4(0),
+            var_i4(height as i32),
+            var_i4(width as i32),
+            var_i4(height as i32),
+            var_i4(width as i32),
+        ];
+        let params = DISPPARAMS {
+            rgvarg: args.as_mut_ptr(),
+            rgdispidNamedArgs: std::ptr::null_mut(),
+            cArgs: args.len() as u32,
+            cNamedArgs: 0,
+        };
+        unsafe {
+            let _ = disp.Invoke(
+                dispid,
+                &GUID::zeroed(),
+                LOCALE_USER_DEFAULT,
+                DISPATCH_METHOD,
+                &params,
+                None,
+                None,
+                None,
+            );
+            for a in &mut args {
+                let _ = VariantClear(a);
+            }
         }
     }
 
@@ -461,6 +501,8 @@ impl EmbeddedRdpSession {
             ax_hwnd,
             disp,
             last_rect: (pt.x, pt.y, w_px, h_px),
+            last_remote_size: (desk_w.max(640), desk_h.max(480)),
+            fit_window: profile.resolution == ResolutionPreset::FitWindow,
             visible: true,
             state: RdpSessionState::Connecting,
         })
@@ -508,7 +550,19 @@ impl EmbeddedRdpSession {
                     );
                 }
                 self.visible = true;
+                let size_changed = self.last_rect.2 != w || self.last_rect.3 != h;
                 self.last_rect = rect;
+                if size_changed
+                    && self.fit_window
+                    && self.state == RdpSessionState::Connected
+                    && ((self.last_remote_size.0 - w).abs() >= 16
+                        || (self.last_remote_size.1 - h).abs() >= 16)
+                    && w >= 640
+                    && h >= 480
+                {
+                    com_disp::call_update_display(&self.disp, w as u32, h as u32);
+                    self.last_remote_size = (w, h);
+                }
             }
         } else if self.visible {
             unsafe {
@@ -530,6 +584,10 @@ impl EmbeddedRdpSession {
 
     pub fn state(&self) -> RdpSessionState {
         self.state
+    }
+
+    pub fn set_fullscreen(&mut self, fullscreen: bool) {
+        let _ = com_disp::put_bool(&self.disp, "FullScreen", fullscreen);
     }
 
     pub fn disconnect(&mut self) {
@@ -571,6 +629,8 @@ impl EmbeddedRdpSession {
     pub fn state(&self) -> RdpSessionState {
         self.state
     }
+    pub fn set_fullscreen(&mut self, _fullscreen: bool) {}
+
     pub fn disconnect(&mut self) {}
 }
 

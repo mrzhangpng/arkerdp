@@ -37,10 +37,34 @@ pub fn launch_external_mstsc(
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
     let rdp_path = rdp_dir.join(format!("{safe_id}.rdp"));
-    // When resolution is FitWindow, give mstsc a comfortable 1600x960 default instead of Windows' tiny 800x600 fallback.
-    let content = export_rdp_with_size(profile, fullscreen, Some((1600, 960)));
+    let screen_dims = current_screen_dimensions();
+    let mut content = export_rdp_with_size(profile, fullscreen, Some(screen_dims));
+    // Maximize windowed mstsc by default (`showCmd = 3`) and enable dynamic resolution scaling.
+    if !fullscreen && profile.display_mode != rdp_core::DisplayMode::Fullscreen {
+        let (sw, sh) = screen_dims;
+        content.push_str(&format!("winposstr:s:0,3,0,0,{sw},{sh}\r\n"));
+    }
+    content.push_str("dynamic resolution:i:1\r\n");
     fs::write(&rdp_path, content)?;
 
-    Command::new("mstsc.exe").arg(&rdp_path).spawn()?;
+    let mut cmd = Command::new("mstsc.exe");
+    cmd.arg(&rdp_path);
+    if fullscreen {
+        cmd.arg("/f");
+    }
+    cmd.spawn()?;
     Ok(())
+}
+
+fn current_screen_dimensions() -> (u32, u32) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        let w = GetSystemMetrics(SM_CXSCREEN);
+        let h = GetSystemMetrics(SM_CYSCREEN);
+        if w >= 800 && h >= 600 {
+            return (w as u32, h as u32);
+        }
+    }
+    (1920, 1080)
 }
