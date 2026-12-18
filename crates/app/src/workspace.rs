@@ -16,7 +16,7 @@ use rdp_platform::{
     EmbeddedRdpSession, RdpSessionState, delete_profile_secret, import_windows_mru_connections,
     launch_external_mstsc, pick_rdp_files_to_import, pick_rdp_save_path,
     probe::probe_targets_from_profiles, save_profile_secret, spawn_batch_probe,
-    sync_windows_credman,
+    sync_windows_credman, trim_process_working_set,
 };
 use rdp_ui::components::{
     button_danger, button_ghost, button_primary, button_secondary, hairline_h, hairline_v,
@@ -292,6 +292,7 @@ impl RdpWorkspace {
                     .map(|t| ActiveView::RdpTab(t.tab_id))
                     .unwrap_or(ActiveView::Vault);
             }
+            trim_process_working_set();
             cx.notify();
         }
     }

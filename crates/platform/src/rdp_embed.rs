@@ -443,6 +443,9 @@ impl EmbeddedRdpSession {
                 if profile.redirect_audio { 0 } else { 2 },
             );
             let _ = com_disp::put_i32(&adv, "AuthenticationLevel", 2);
+            let _ = com_disp::put_i32(&adv, "BitmapPersistence", 0);
+            let _ = com_disp::put_i32(&adv, "CachePersistenceActive", 0);
+            let _ = com_disp::put_i32(&adv, "Compress", 1);
             if let Some(pwd) = password
                 && !pwd.is_empty()
             {
@@ -569,4 +572,13 @@ impl EmbeddedRdpSession {
         self.state
     }
     pub fn disconnect(&mut self) {}
+}
+
+/// Hints Windows to trim unused working set pages (e.g. after closing an embedded RDP session).
+pub fn trim_process_working_set() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
 }
