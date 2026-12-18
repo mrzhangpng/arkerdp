@@ -895,15 +895,7 @@ impl RdpWorkspace {
                 .iter()
                 .filter(|p| p.group_id.as_deref() == Some(g.id.as_str()))
                 .count();
-            group_rows.push(self.side_item(
-                format!("grp-{}", g.id),
-                g.name.clone(),
-                "▣",
-                Some(count),
-                SidebarFilter::Group(g.id),
-                collapsed,
-                cx,
-            ));
+            group_rows.push(self.side_group_item(g, count, collapsed, cx));
         }
         let mut tag_rows = Vec::with_capacity(tags.len());
         for tag in &tags {
@@ -1160,6 +1152,152 @@ impl RdpWorkspace {
                             .child(c.to_string()),
                     )
                 })
+            })
+            .into_any_element()
+    }
+
+    fn side_group_item(
+        &self,
+        group: ConnectionGroup,
+        count: usize,
+        collapsed: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let filter = SidebarFilter::Group(group.id.clone());
+        let active = self.active_view == ActiveView::Vault && self.sidebar_filter == filter;
+        let gid_rename = group.id.clone();
+        let gname_rename = group.name.clone();
+        let gid_del = group.id.clone();
+        let gname_del = group.name.clone();
+
+        div()
+            .id(gpui::ElementId::Name(format!("grp-{}", group.id).into()))
+            .h(theme::h_row_side())
+            .px(theme::s_8())
+            .rounded(theme::r_8())
+            .bg(if active {
+                theme::list_selection()
+            } else {
+                gpui::Rgba::default()
+            })
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(theme::s_4())
+            .text_size(theme::fs_13())
+            .text_color(if active {
+                theme::signal()
+            } else {
+                theme::text_muted()
+            })
+            .font_weight(if active {
+                theme::FW_STRONG
+            } else {
+                gpui::FontWeight::NORMAL
+            })
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.hide_all_embedded_sessions();
+                this.sidebar_filter = filter.clone();
+                this.active_view = ActiveView::Vault;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_8())
+                    .child(div().w(px(16.)).flex().justify_center().child("▣"))
+                    .when(!collapsed, |el| {
+                        el.child(div().truncate().child(group.name))
+                    }),
+            )
+            .when(!collapsed, |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme::s_2())
+                        .flex_shrink_0()
+                        .child(
+                            div()
+                                .id(gpui::ElementId::Name(
+                                    format!("grp-ren-{}", gid_rename).into(),
+                                ))
+                                .size(px(18.))
+                                .rounded(theme::r_4())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(theme::fs_11())
+                                .text_color(theme::text_subtle())
+                                .hover(|s| s.bg(theme::wash_strong()).text_color(theme::text()))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.hide_all_embedded_sessions();
+                                    let inp = cx.new(|cx| {
+                                        let mut t = TextInput::new("输入新的分组名称", cx);
+                                        t.set_text(gname_rename.clone(), cx);
+                                        t
+                                    });
+                                    inp.update(cx, |i, cx| i.focus(window, cx));
+                                    this.group_editing_id = Some(gid_rename.clone());
+                                    this.group_modal_input = Some(inp);
+                                    cx.notify();
+                                }))
+                                .child("✎"),
+                        )
+                        .child(
+                            div()
+                                .id(gpui::ElementId::Name(
+                                    format!("grp-del-{}", gid_del).into(),
+                                ))
+                                .size(px(18.))
+                                .rounded(theme::r_4())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(theme::fs_11())
+                                .text_color(theme::text_subtle())
+                                .hover(|s| {
+                                    s.bg(theme::danger_surface()).text_color(theme::danger())
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.store.groups.retain(|g| g.id != gid_del);
+                                    for p in &mut this.store.profiles {
+                                        if p.group_id.as_deref() == Some(gid_del.as_str()) {
+                                            p.group_id = None;
+                                        }
+                                    }
+                                    if this.sidebar_filter == SidebarFilter::Group(gid_del.clone()) {
+                                        this.sidebar_filter = SidebarFilter::All;
+                                    }
+                                    let _ = this.store.save_connections();
+                                    this.show_toast(
+                                        format!("已删除分组「{gname_del}」（主机已移入未分组）"),
+                                        false,
+                                        cx,
+                                    );
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        )
+                        .child(
+                            div()
+                                .min_w(px(16.))
+                                .text_right()
+                                .font_family(theme::mono_font())
+                                .text_size(theme::fs_11())
+                                .text_color(theme::text_subtle())
+                                .child(count.to_string()),
+                        ),
+                )
             })
             .into_any_element()
     }
