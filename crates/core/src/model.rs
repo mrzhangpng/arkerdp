@@ -247,6 +247,8 @@ pub struct AppSettings {
     pub probe_on_startup: bool,
     #[serde(default = "default_true")]
     pub auto_sync_windows_credman: bool,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
 }
 
 const fn default_scale() -> u32 {
@@ -270,6 +272,7 @@ impl Default for AppSettings {
             view_layout: ViewLayout::List,
             probe_on_startup: true,
             auto_sync_windows_credman: true,
+            close_to_tray: true,
         }
     }
 }

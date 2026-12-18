@@ -15,10 +15,10 @@ use rdp_core::{
 use rdp_platform::{
     CURRENT_VERSION, EmbeddedRdpSession, REPO_RELEASES_URL, RdpSessionState, ReleaseInfo,
     UpdateCheckResult, check_latest_release, delete_profile_secret, download_and_apply_update,
-    import_windows_mru_connections, launch_external_mstsc, pick_rdp_files_to_import,
-    pick_rdp_save_path, probe::probe_targets_from_profiles, save_profile_secret,
-    set_window_immersive_dark_mode, spawn_batch_probe, sync_windows_credman,
-    trim_process_working_set,
+    hide_main_window_to_tray, import_windows_mru_connections, launch_external_mstsc,
+    pick_rdp_files_to_import, pick_rdp_save_path, probe::probe_targets_from_profiles,
+    save_profile_secret, set_close_to_tray, set_window_immersive_dark_mode, spawn_batch_probe,
+    sync_windows_credman, trim_process_working_set,
 };
 use rdp_ui::components::{
     button_danger, button_ghost, button_primary, button_secondary, hairline_h, hairline_v,
@@ -353,6 +353,11 @@ impl RdpWorkspace {
                 sess.set_bounds(0, 0, 1, 1, false);
             }
         }
+    }
+
+    pub fn prepare_hide_to_tray(&mut self, cx: &mut Context<Self>) {
+        self.hide_all_embedded_sessions();
+        cx.notify();
     }
 
     fn connect_profile(
@@ -1463,6 +1468,25 @@ impl RdpWorkspace {
                             .ml(theme::s_4())
                             .flex()
                             .items_center()
+                            .child(
+                                div()
+                                    .id("cap-tray")
+                                    .w(px(30.))
+                                    .h(px(30.))
+                                    .rounded(theme::r_4())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(theme::fs_12())
+                                    .text_color(theme::text_muted())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme::wash()).text_color(theme::text()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.prepare_hide_to_tray(cx);
+                                        hide_main_window_to_tray();
+                                    }))
+                                    .child("▾"),
+                            )
                             .child(caption_btn("cap-min", "—", WindowControlArea::Min))
                             .child(caption_btn("cap-max", "□", WindowControlArea::Max))
                             .child(caption_btn_close("cap-close", "×")),
@@ -2766,6 +2790,28 @@ impl RdpWorkspace {
                                 cx.listener(|this, _, _, cx| {
                                     this.store.settings.auto_sync_windows_credman =
                                         !this.store.settings.auto_sync_windows_credman;
+                                    let _ = this.store.save_settings();
+                                    cx.notify();
+                                }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(theme::type_dense(div()).child("关闭窗口时常驻系统托盘"))
+                                    .child(theme::type_caption(div()).child("开启后点击右上角 × 会最小化到右下角托盘并释放内存，右键托盘可彻底退出")),
+                            )
+                            .child(toggle_pill("set-tray", s.close_to_tray).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.store.settings.close_to_tray =
+                                        !this.store.settings.close_to_tray;
+                                    set_close_to_tray(this.store.settings.close_to_tray);
                                     let _ = this.store.save_settings();
                                     cx.notify();
                                 }),

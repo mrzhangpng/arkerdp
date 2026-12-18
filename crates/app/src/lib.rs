@@ -29,7 +29,10 @@ pub fn run() {
             .expect("fallback store creation")
     });
 
+    rdp_platform::set_close_to_tray(store.settings.close_to_tray);
     apply_initial_theme(&store);
+
+    let _tray_guard = rdp_platform::TrayGuard::start(|| {});
 
     gpui_platform::application().run(move |cx: &mut App| {
         bind_input_keys(cx);
@@ -70,7 +73,19 @@ pub fn run() {
                 gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
             );
             theme::apply_theme_mode(initial_store.settings.theme, sys_dark);
-            cx.new(|cx| RdpWorkspace::new(initial_store, window, cx))
+            let view = cx.new(|cx| RdpWorkspace::new(initial_store, window, cx));
+            let view_for_close = view.clone();
+            window.on_window_should_close(cx, move |_window, cx| {
+                if rdp_platform::close_to_tray() && !rdp_platform::is_force_quit() {
+                    let _ = view_for_close.update(cx, |this, cx| {
+                        this.prepare_hide_to_tray(cx);
+                    });
+                    rdp_platform::hide_main_window_to_tray();
+                    return false;
+                }
+                true
+            });
+            view
         });
 
         cx.activate(true);

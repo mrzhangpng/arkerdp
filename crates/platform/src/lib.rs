@@ -6,6 +6,7 @@ pub mod picker;
 pub mod probe;
 pub mod rdp_embed;
 pub mod registry;
+pub mod tray;
 pub mod updater;
 
 pub use credential::{
@@ -19,6 +20,10 @@ pub use rdp_embed::{
     trim_process_working_set,
 };
 pub use registry::import_windows_mru_connections;
+pub use tray::{
+    TrayGuard, close_to_tray, hide_main_window_to_tray, is_force_quit, request_force_quit,
+    set_close_to_tray, show_main_window,
+};
 pub use updater::{
     CURRENT_VERSION, REPO_RELEASES_URL, ReleaseInfo, UpdateCheckResult, check_latest_release,
     cleanup_old_binary, download_and_apply_update,

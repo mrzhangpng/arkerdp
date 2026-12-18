@@ -44,6 +44,10 @@ pub fn acquire_or_activate_existing() -> Option<SingleInstanceGuard> {
                 if let Ok(hwnd) = FindWindowW(None, w!("ArkeRDP"))
                     && !hwnd.0.is_null()
                 {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
+                        hwnd,
+                        windows::Win32::UI::WindowsAndMessaging::SW_SHOW,
+                    );
                     if IsIconic(hwnd).as_bool() {
                         let _ = ShowWindow(hwnd, SW_RESTORE);
                     }
