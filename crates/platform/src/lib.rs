@@ -6,6 +6,7 @@ pub mod picker;
 pub mod probe;
 pub mod rdp_embed;
 pub mod registry;
+pub mod updater;
 
 pub use credential::{
     delete_profile_secret, load_profile_secret, save_profile_secret, sync_windows_credman,
@@ -18,3 +19,7 @@ pub use rdp_embed::{
     trim_process_working_set,
 };
 pub use registry::import_windows_mru_connections;
+pub use updater::{
+    CURRENT_VERSION, REPO_RELEASES_URL, ReleaseInfo, UpdateCheckResult, check_latest_release,
+    cleanup_old_binary, download_and_apply_update,
+};

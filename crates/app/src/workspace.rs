@@ -13,10 +13,12 @@ use rdp_core::{
     ThemeMode, export_rdp, parse_rdp,
 };
 use rdp_platform::{
-    EmbeddedRdpSession, RdpSessionState, delete_profile_secret, import_windows_mru_connections,
-    launch_external_mstsc, pick_rdp_files_to_import, pick_rdp_save_path,
-    probe::probe_targets_from_profiles, save_profile_secret, set_window_immersive_dark_mode,
-    spawn_batch_probe, sync_windows_credman, trim_process_working_set,
+    CURRENT_VERSION, EmbeddedRdpSession, REPO_RELEASES_URL, RdpSessionState, ReleaseInfo,
+    UpdateCheckResult, check_latest_release, delete_profile_secret, download_and_apply_update,
+    import_windows_mru_connections, launch_external_mstsc, pick_rdp_files_to_import,
+    pick_rdp_save_path, probe::probe_targets_from_profiles, save_profile_secret,
+    set_window_immersive_dark_mode, spawn_batch_probe, sync_windows_credman,
+    trim_process_working_set,
 };
 use rdp_ui::components::{
     button_danger, button_ghost, button_primary, button_secondary, hairline_h, hairline_v,
@@ -49,6 +51,17 @@ enum ActiveView {
     RdpTab(u64),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum UpdateState {
+    Idle,
+    Checking,
+    UpToDate(String),
+    Available(ReleaseInfo),
+    Downloading,
+    NoReleases,
+    Error(String),
+}
+
 struct OpenRdpTab {
     tab_id: u64,
     profile_id: String,
@@ -76,6 +89,7 @@ pub struct RdpWorkspace {
     palette: Option<Entity<CommandPalette>>,
     group_modal_input: Option<Entity<TextInput>>,
     group_editing_id: Option<String>,
+    update_state: UpdateState,
     toast: Option<(String, bool)>,
 
     focus_handle: FocusHandle,
@@ -135,6 +149,7 @@ impl RdpWorkspace {
             palette: None,
             group_modal_input: None,
             group_editing_id: None,
+            update_state: UpdateState::Idle,
             toast,
             focus_handle: cx.focus_handle(),
             _subs: vec![sub, bounds_sub],
@@ -144,9 +159,124 @@ impl RdpWorkspace {
             ws.run_probe_all(cx);
         }
 
+        ws.schedule_startup_update_check(cx);
+
         // Focus search on launch? No, focus root workspace so shortcuts work immediately.
         window.focus(&ws.focus_handle, cx);
         ws
+    }
+
+    fn schedule_startup_update_check(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.check_updates(true, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn check_updates(&mut self, silent: bool, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateState::Checking | UpdateState::Downloading) {
+            return;
+        }
+        self.update_state = UpdateState::Checking;
+        cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(check_latest_release());
+        });
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                match rx.try_recv() {
+                    Ok(result) => {
+                        let _ = this.update(cx, |this, cx| {
+                            match result {
+                                Ok(UpdateCheckResult::Available(info)) => {
+                                    let tag = info.tag_name.clone();
+                                    this.update_state = UpdateState::Available(info);
+                                    this.show_toast(
+                                        format!("发现 GitHub 新版本 {tag}，可在“外观与设置”一键升级"),
+                                        false,
+                                        cx,
+                                    );
+                                }
+                                Ok(UpdateCheckResult::UpToDate { latest_tag }) => {
+                                    this.update_state = UpdateState::UpToDate(latest_tag);
+                                    if !silent {
+                                        this.show_toast(
+                                            format!("当前已是最新版本 v{CURRENT_VERSION}"),
+                                            false,
+                                            cx,
+                                        );
+                                    }
+                                }
+                                Ok(UpdateCheckResult::NoReleasesYet) => {
+                                    this.update_state = UpdateState::NoReleases;
+                                    if !silent {
+                                        this.show_toast("GitHub 仓库暂无已发布 Release（推送 v* 标签即可自动发版）", false, cx);
+                                    }
+                                }
+                                Err(err) => {
+                                    this.update_state = UpdateState::Error(err.clone());
+                                    if !silent {
+                                        this.show_toast(format!("检查更新失败: {err}"), true, cx);
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn start_download_update(&mut self, url: String, cx: &mut Context<Self>) {
+        if matches!(self.update_state, UpdateState::Downloading) {
+            return;
+        }
+        self.update_state = UpdateState::Downloading;
+        self.show_toast("正在从 GitHub 下载新版本...", false, cx);
+        cx.notify();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(download_and_apply_update(&url));
+        });
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(120))
+                    .await;
+                match rx.try_recv() {
+                    Ok(Ok(_)) => {
+                        std::process::exit(0);
+                    }
+                    Ok(Err(err)) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.update_state = UpdateState::Error(err.clone());
+                            this.show_toast(format!("在线更新失败: {err}"), true, cx);
+                            cx.notify();
+                        });
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => continue,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+        })
+        .detach();
     }
 
     fn show_toast(&mut self, msg: impl Into<String>, is_error: bool, cx: &mut Context<Self>) {
@@ -1144,6 +1274,37 @@ impl RdpWorkspace {
                     .flex()
                     .items_center()
                     .gap(theme::s_6())
+                    .when_some(
+                        match &self.update_state {
+                            UpdateState::Available(info) => Some(info.tag_name.clone()),
+                            _ => None,
+                        },
+                        |el, tag| {
+                            el.child(
+                                div()
+                                    .id("top-update-pill")
+                                    .h(theme::h_ctl_sm())
+                                    .px(theme::s_8())
+                                    .rounded(theme::R_FULL)
+                                    .bg(theme::signal_wash())
+                                    .border_1()
+                                    .border_color(theme::signal_line())
+                                    .text_size(theme::fs_12())
+                                    .font_weight(theme::FW_STRONG)
+                                    .text_color(theme::signal())
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme::wash_strong()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.hide_all_embedded_sessions();
+                                        this.active_view = ActiveView::Settings;
+                                        cx.notify();
+                                    }))
+                                    .child(format!("发现更新 {tag}")),
+                            )
+                        },
+                    )
                     .child(div().w(px(230.)).child(self.search_input.clone()))
                     .child(
                         button_secondary("top-palette", "命令面板")
@@ -2477,6 +2638,103 @@ impl RdpWorkspace {
                         "数据存储目录",
                         self.store.data_dir().display().to_string(),
                         true,
+                    )),
+            )
+            .child(self.render_update_card(cx))
+    }
+
+    fn render_update_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (status_text, is_err, available_info) = match &self.update_state {
+            UpdateState::Idle => ("启动时自动检查 GitHub Releases 更新".to_owned(), false, None),
+            UpdateState::Checking => ("正在检查 GitHub 最新版本...".to_owned(), false, None),
+            UpdateState::UpToDate(tag) => (format!("当前已是最新版本（{tag}）"), false, None),
+            UpdateState::NoReleases => (
+                "仓库尚无已发布 Release（推送 v* 标签即可自动构建发布）".to_owned(),
+                false,
+                None,
+            ),
+            UpdateState::Downloading => ("正在下载新版本安装包并准备重启...".to_owned(), false, None),
+            UpdateState::Error(e) => (format!("检查/更新失败：{e}"), true, None),
+            UpdateState::Available(info) => (
+                format!(
+                    "发现新版本 {}（{} · {:.1} MB）",
+                    info.tag_name,
+                    info.asset_name,
+                    info.asset_size as f64 / (1024.0 * 1024.0)
+                ),
+                false,
+                Some(info.clone()),
+            ),
+        };
+
+        section_card()
+            .max_w(px(720.))
+            .flex()
+            .flex_col()
+            .gap(theme::s_12())
+            .child(theme::type_page_section(div()).child("版本与 GitHub 在线更新"))
+            .child(info_pair("当前版本", format!("v{CURRENT_VERSION}"), true))
+            .child(info_pair(
+                "托管仓库",
+                "github.com/mrzhangpng/arkerdp".to_owned(),
+                true,
+            ))
+            .child(
+                div()
+                    .text_size(theme::fs_12())
+                    .text_color(if is_err {
+                        theme::danger()
+                    } else if available_info.is_some() {
+                        theme::signal()
+                    } else {
+                        theme::text_muted()
+                    })
+                    .child(status_text),
+            )
+            .when_some(
+                available_info.as_ref().filter(|i| !i.notes.trim().is_empty()),
+                |el, info| {
+                    el.child(
+                        div()
+                            .p(theme::s_8())
+                            .rounded(theme::r_8())
+                            .bg(theme::surface())
+                            .border_1()
+                            .border_color(theme::line())
+                            .text_size(theme::fs_12())
+                            .text_color(theme::text_muted())
+                            .child(info.notes.chars().take(240).collect::<String>()),
+                    )
+                },
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(theme::s_8())
+                    .when_some(available_info, |el, info| {
+                        let url = info.download_url.clone();
+                        el.child(
+                            button_primary("upd-download", "立即下载并重启更新").on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.start_download_update(url.clone(), cx);
+                                }),
+                            ),
+                        )
+                    })
+                    .child(
+                        button_secondary("upd-check", "检查更新").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.check_updates(false, cx);
+                            },
+                        )),
+                    )
+                    .child(button_ghost("upd-open-gh", "打开 GitHub Releases").on_click(
+                        |_, _, _| {
+                            let _ = std::process::Command::new("cmd")
+                                .args(["/c", "start", "", REPO_RELEASES_URL])
+                                .spawn();
+                        },
                     )),
             )
     }

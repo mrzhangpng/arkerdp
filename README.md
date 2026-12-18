@@ -26,3 +26,9 @@
 cargo build --release
 cargo run -p rdp-app
 ```
+
+## GitHub 自动发版与在线更新
+
+- 工作流 [.github/workflows/release.yml](.github/workflows/release.yml)：向仓库推送 `v*` 版本标签（如 `git tag v0.1.0 && git push origin v0.1.0`）时，GitHub Actions 自动运行测试、编译 Windows x64 Release 可执行文件并发布到 GitHub Releases。
+- 应用内置 `WinHttp` 更新器（自动遵循 Windows 系统代理）：启动时自动检测 `mrzhangpng/arkerdp` 最新 Release，也可在 **“外观与设置 → 版本与 GitHub 在线更新”** 中一键下载替换当前 `.exe` 并自动重启。
+

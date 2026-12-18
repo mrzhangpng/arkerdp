@@ -14,9 +14,14 @@ use workspace::{
 };
 
 pub fn run() {
+    if std::env::args().any(|a| a == "--after-update") {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+    }
+
     let Some(_instance_guard) = single_instance::acquire_or_activate_existing() else {
         return;
     };
+    rdp_platform::cleanup_old_binary();
 
     let store = AppStore::load_default().unwrap_or_else(|e| {
         log::error!("Failed to load AppStore, falling back to temp store: {e}");
