@@ -6,7 +6,7 @@ pub mod model;
 pub mod rdp_file;
 pub mod store;
 
-pub use filter::{SortField, SortOrder, filter_and_sort};
+pub use filter::{SidebarFilter, SortField, SortOrder, StatusFilter, filter_and_sort};
 pub use model::{
     AppSettings, ConnectionGroup, ConnectionProfile, Density, DisplayMode, HostStatus, LatencyState,
     ResolutionPreset, ThemeMode,

@@ -6,7 +6,7 @@ use gpui::{
 };
 use parking_lot::Mutex;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use rdp_core::filter::{SidebarFilter, SortField, SortOrder, filter_and_sort};
+use rdp_core::filter::{SidebarFilter, SortField, SortOrder, StatusFilter, filter_and_sort};
 use rdp_core::model::ViewLayout;
 use rdp_core::{
     AppStore, ConnectionGroup, ConnectionProfile, Density, DisplayMode, HostStatus, LatencyState,
@@ -63,6 +63,7 @@ pub struct RdpWorkspace {
     store: AppStore,
     statuses: HashMap<String, HostStatus>,
     sidebar_filter: SidebarFilter,
+    status_filter: StatusFilter,
     sort_field: SortField,
     sort_order: SortOrder,
     active_view: ActiveView,
@@ -121,6 +122,7 @@ impl RdpWorkspace {
             store,
             statuses: HashMap::new(),
             sidebar_filter: SidebarFilter::All,
+            status_filter: StatusFilter::All,
             sort_field: SortField::FavoriteThenName,
             sort_order: SortOrder::Asc,
             active_view: ActiveView::Vault,
@@ -367,6 +369,13 @@ impl RdpWorkspace {
             }
             PaletteCommand::NewConnection => self.open_editor(None, window, cx),
             PaletteCommand::ImportMru => self.import_mru(cx),
+            PaletteCommand::Deduplicate => self.deduplicate_connections(cx),
+            PaletteCommand::SetStatusFilter(sf) => {
+                self.hide_all_embedded_sessions();
+                self.active_view = ActiveView::Vault;
+                self.status_filter = sf;
+                cx.notify();
+            }
             PaletteCommand::ProbeAll => self.run_probe_all(cx),
             PaletteCommand::ToggleSidebar => {
                 self.toggle_sidebar_action(&ToggleSidebar, window, cx);
@@ -398,6 +407,33 @@ impl RdpWorkspace {
                 cx,
             );
         }
+    }
+
+    fn deduplicate_connections(&mut self, cx: &mut Context<Self>) {
+        let (removed, removed_ids) = self.store.deduplicate_profiles();
+        if removed > 0 {
+            for id in &removed_ids {
+                let _ = delete_profile_secret(self.store.data_dir(), id);
+            }
+            if let Some(sel) = &self.selected_profile_id
+                && removed_ids.iter().any(|r| r == sel)
+            {
+                self.selected_profile_id = self.store.profiles.first().map(|p| p.id.clone());
+            }
+            let _ = self.store.save_connections();
+            self.show_toast(
+                format!("一键去重完成：清理 {removed} 条重复连接，当前共 {} 台", self.store.profiles.len()),
+                false,
+                cx,
+            );
+        } else {
+            self.show_toast(
+                format!("未发现重复连接（当前共 {} 台）", self.store.profiles.len()),
+                false,
+                cx,
+            );
+        }
+        cx.notify();
     }
 
     fn import_rdp_files(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1177,6 +1213,7 @@ impl RdpWorkspace {
             &self.store.profiles,
             &self.statuses,
             &self.sidebar_filter,
+            self.status_filter,
             &query,
             self.sort_field,
             self.sort_order,
@@ -1184,6 +1221,29 @@ impl RdpWorkspace {
         .into_iter()
         .cloned()
         .collect();
+
+        let online_count = self
+            .store
+            .profiles
+            .iter()
+            .filter(|p| {
+                matches!(
+                    self.statuses.get(&p.id).map(|s| s.latency),
+                    Some(LatencyState::Online(_))
+                )
+            })
+            .count();
+        let offline_count = self
+            .store
+            .profiles
+            .iter()
+            .filter(|p| {
+                matches!(
+                    self.statuses.get(&p.id).map(|s| s.latency),
+                    Some(LatencyState::Offline)
+                )
+            })
+            .count();
 
         let selected = self
             .selected_profile_id
@@ -1259,6 +1319,12 @@ impl RdpWorkspace {
                                 })),
                             )
                             .child(
+                                button_secondary("btn-dedup", "一键去重")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.deduplicate_connections(cx);
+                                    })),
+                            )
+                            .child(
                                 button_secondary("btn-probe", "测速 F5")
                                     .on_click(cx.listener(|this, _, _, cx| this.run_probe_all(cx))),
                             )
@@ -1268,6 +1334,45 @@ impl RdpWorkspace {
                                         this.import_rdp_files(window, cx);
                                     })),
                             ),
+                    ),
+            )
+            .child(
+                div()
+                    .px(theme::s_20())
+                    .pb(theme::s_8())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(theme::s_8())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(theme::s_6())
+                            .child(self.status_filter_chip(
+                                "sf-all",
+                                format!("全部 ({})", self.store.profiles.len()),
+                                StatusFilter::All,
+                                cx,
+                            ))
+                            .child(self.status_filter_chip(
+                                "sf-hide-off",
+                                "隐藏离线".to_owned(),
+                                StatusFilter::HideOffline,
+                                cx,
+                            ))
+                            .child(self.status_filter_chip(
+                                "sf-online",
+                                format!("仅在线 ({online_count})"),
+                                StatusFilter::OnlineOnly,
+                                cx,
+                            ))
+                            .child(self.status_filter_chip(
+                                "sf-offline",
+                                format!("仅离线 ({offline_count})"),
+                                StatusFilter::OfflineOnly,
+                                cx,
+                            )),
                     ),
             )
             .child(hairline_h())
@@ -1310,6 +1415,53 @@ impl RdpWorkspace {
                         el.child(hairline_v()).child(self.render_inspector(&prof, cx))
                     }),
             )
+    }
+
+    fn status_filter_chip(
+        &self,
+        id: &'static str,
+        label: String,
+        filter: StatusFilter,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let active = self.status_filter == filter;
+        div()
+            .id(id)
+            .h(theme::h_ctl_xs())
+            .px(theme::s_8())
+            .rounded(theme::r_8())
+            .bg(if active {
+                theme::signal_wash()
+            } else {
+                theme::card()
+            })
+            .border_1()
+            .border_color(if active {
+                theme::signal_line()
+            } else {
+                theme::line()
+            })
+            .text_size(theme::fs_12())
+            .font_weight(if active {
+                theme::FW_STRONG
+            } else {
+                gpui::FontWeight::NORMAL
+            })
+            .text_color(if active {
+                theme::signal()
+            } else {
+                theme::text_muted()
+            })
+            .flex()
+            .items_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::wash()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.status_filter = filter;
+                cx.notify();
+            }))
+            .child(label)
+            .into_any_element()
     }
 
     fn render_empty_state(&self, cx: &mut Context<Self>) -> impl IntoElement {

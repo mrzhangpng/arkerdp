@@ -19,6 +19,15 @@ pub enum SortOrder {
     Desc,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StatusFilter {
+    #[default]
+    All,
+    HideOffline,
+    OnlineOnly,
+    OfflineOnly,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum SidebarFilter {
     #[default]
@@ -69,17 +78,38 @@ pub fn matches_sidebar(profile: &ConnectionProfile, filter: &SidebarFilter) -> b
     }
 }
 
+pub fn matches_status(
+    profile_id: &str,
+    statuses: &HashMap<String, HostStatus>,
+    status_filter: StatusFilter,
+) -> bool {
+    let lat = statuses
+        .get(profile_id)
+        .map_or(LatencyState::Unknown, |s| s.latency);
+    match status_filter {
+        StatusFilter::All => true,
+        StatusFilter::HideOffline => lat != LatencyState::Offline,
+        StatusFilter::OnlineOnly => matches!(lat, LatencyState::Online(_)),
+        StatusFilter::OfflineOnly => lat == LatencyState::Offline,
+    }
+}
+
 pub fn filter_and_sort<'a>(
     profiles: &'a [ConnectionProfile],
     statuses: &HashMap<String, HostStatus>,
     sidebar: &SidebarFilter,
+    status_filter: StatusFilter,
     query: &str,
     sort_field: SortField,
     sort_order: SortOrder,
 ) -> Vec<&'a ConnectionProfile> {
     let mut items: Vec<&ConnectionProfile> = profiles
         .iter()
-        .filter(|p| matches_sidebar(p, sidebar) && matches_query(p, query))
+        .filter(|p| {
+            matches_sidebar(p, sidebar)
+                && matches_status(&p.id, statuses, status_filter)
+                && matches_query(p, query)
+        })
         .collect();
 
     items.sort_by(|a, b| {
@@ -119,4 +149,68 @@ pub fn filter_and_sort<'a>(
         }
     });
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_filtering_works() {
+        let p1 = ConnectionProfile::new("1", "OnlineSrv", "10.0.0.1");
+        let p2 = ConnectionProfile::new("2", "OfflineSrv", "10.0.0.2");
+        let p3 = ConnectionProfile::new("3", "UnknownSrv", "10.0.0.3");
+        let profiles = vec![p1, p2, p3];
+
+        let mut statuses = HashMap::new();
+        statuses.insert(
+            "1".into(),
+            HostStatus {
+                latency: LatencyState::Online(12),
+                checked_at_unix: None,
+            },
+        );
+        statuses.insert(
+            "2".into(),
+            HostStatus {
+                latency: LatencyState::Offline,
+                checked_at_unix: None,
+            },
+        );
+
+        let online = filter_and_sort(
+            &profiles,
+            &statuses,
+            &SidebarFilter::All,
+            StatusFilter::OnlineOnly,
+            "",
+            SortField::Name,
+            SortOrder::Asc,
+        );
+        assert_eq!(online.len(), 1);
+        assert_eq!(online[0].id, "1");
+
+        let offline = filter_and_sort(
+            &profiles,
+            &statuses,
+            &SidebarFilter::All,
+            StatusFilter::OfflineOnly,
+            "",
+            SortField::Name,
+            SortOrder::Asc,
+        );
+        assert_eq!(offline.len(), 1);
+        assert_eq!(offline[0].id, "2");
+
+        let hide_off = filter_and_sort(
+            &profiles,
+            &statuses,
+            &SidebarFilter::All,
+            StatusFilter::HideOffline,
+            "",
+            SortField::Name,
+            SortOrder::Asc,
+        );
+        assert_eq!(hide_off.len(), 2);
+    }
 }

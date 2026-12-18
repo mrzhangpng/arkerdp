@@ -2,7 +2,7 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, Subscription, Window,
     div, prelude::*, px,
 };
-use rdp_core::{ConnectionProfile, HostStatus, LatencyState, filter::matches_query};
+use rdp_core::{ConnectionProfile, HostStatus, LatencyState, StatusFilter, filter::matches_query};
 use rdp_ui::components::{hairline_h, keycap, latency_pill};
 use rdp_ui::theme::{self, UiFont as _};
 use rdp_ui::{InputEvent, TextInput};
@@ -14,6 +14,8 @@ pub enum PaletteCommand {
     ConnectExternal(String),
     NewConnection,
     ImportMru,
+    Deduplicate,
+    SetStatusFilter(StatusFilter),
     ProbeAll,
     ToggleSidebar,
     OpenSettings,
@@ -101,6 +103,11 @@ impl CommandPalette {
 
         let actions = [
             ("新建远程桌面连接", "Ctrl+N", PaletteCommand::NewConnection),
+            ("一键去重（清理重复主机）", "去重", PaletteCommand::Deduplicate),
+            ("筛选：全部状态", "状态", PaletteCommand::SetStatusFilter(StatusFilter::All)),
+            ("筛选：隐藏离线主机", "状态", PaletteCommand::SetStatusFilter(StatusFilter::HideOffline)),
+            ("筛选：仅看在线主机", "状态", PaletteCommand::SetStatusFilter(StatusFilter::OnlineOnly)),
+            ("筛选：仅看离线主机", "状态", PaletteCommand::SetStatusFilter(StatusFilter::OfflineOnly)),
             ("导入 Windows 最近 10 条历史记录", "注册表", PaletteCommand::ImportMru),
             ("检测全部主机在线状态", "F5", PaletteCommand::ProbeAll),
             ("折叠 / 展开左侧导航栏", "Ctrl+B", PaletteCommand::ToggleSidebar),
